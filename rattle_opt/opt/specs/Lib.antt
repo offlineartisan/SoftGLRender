@@ -1,0 +1,4 @@
+-- SPDX-License-Identifier: MIT
+-- Shared specs re-exported from @rattle_dsp_proofs//dsp_core (zero duplicates).
+
+pub from Rattle.dsp_core.specs use clane_f32, dot3_fma32, lane_f32, zero32

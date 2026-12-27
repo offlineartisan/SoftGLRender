@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) AVX2+FMA (`f32x8`) +
+//! SSE+FMA (`f32x4`) tail + scalar FMA (`dot3_fma32`) barycentric varying interpolation
+//! matching `SoftGL::RendererSoft::interpolateBarycentricSIMD` with the SSE tail bound fixed
+//! (`end = idx + ((elemCnt - idx) & (~3))`). Reuses `@rattle_dsp_proofs//dsp_core`.
+
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use core::slice::chunk_at_mut;
+use dsp_core::{dot3_fma32, dot3_fma_f32x8, load_f32x4, load_f32x8, store_f32x8};
+
+/// Safe 4-lane binary32 slice store (`f32x4`), matching `dsp_core::store_f32x8`'s contract.
+#[inline(always)]
+fn store_f32x4(s: &mut [f32], off: usize, v: f32x4)
+    requires { off + 4 ≤ length s.old }
+    ensures len { length s.new ≡ length s.old }
+    ensures inside { (l : ℕ) → l < 4 → specs.lane_f32 s.new (off + l) ≡ specs.lane_f32 v l }
+    ensures before { (k : ℕ) → k < off → specs.lane_f32 s.new k ≡ specs.lane_f32 s.old k }
+    ensures after { (k : ℕ) → off + 4 ≤ k → specs.lane_f32 s.new k ≡ specs.lane_f32 s.old k }
+{
+    *chunk_at_mut::<f32, 4>(s, off) = v.to_array();
+}
+
+/// Fused 3D dot product `fma(az, bz, fma(ay, by, ax * bx))`, 4 binary32 lanes.
+/// Proved using width-generic `Rattle.dsp_core.specs.Lemmas.DotLanes.dot3_fma_f32_lane 4`.
+#[inline(always)]
+fn dot3_fma_f32x4(
+    ax: f32x4,
+    ay: f32x4,
+    az: f32x4,
+    bx: f32x4,
+    by: f32x4,
+    bz: f32x4,
+) -> f32x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f32 result l
+            ≡ specs.dot3_fma32
+                (specs.lane_f32 ax l) (specs.lane_f32 ay l) (specs.lane_f32 az l)
+                (specs.lane_f32 bx l) (specs.lane_f32 by l) (specs.lane_f32 bz l)
+    }
+{
+    let p0 = ax * bx;
+    let s1 = ay.mul_add(by, p0);
+    az.mul_add(bz, s1)
+}
+
+/// Exact C++ fixed SSE tail end index: `idx + ((n - idx) & (~3))`.
+/// Proves the bound stays inside `[idx, n]` and advances past `idx` whenever
+/// at least 4 elements remain (fixing the upstream `(n - idx) & (~3)` bug that
+/// yielded `end < idx` for `n >= 12` with `n % 8 >= 4`).
+pub fn fixed_sse_tail_end(n: usize, idx: usize) -> usize
+    requires ord { idx ≤ n }
+    ensures lo { idx ≤ result }
+    ensures hi { result ≤ n }
+    ensures runs { idx + 4 ≤ n → idx + 4 ≤ result }
+    ensures mult4 { (result - idx) % 4 ≡ 0 }
+{
+    let rem = n - idx;
+    let aligned = rem - (rem % 4);
+    idx + aligned
+}
+
+/// Optimized AVX2 (`f32x8`) + fixed SSE tail (`f32x4`) + scalar (`dot3_fma32`)
+/// barycentric varying interpolation.
+/// Proved 0-ULP equivalent to `softglrender_base::interpolate_barycentric_base`
+/// across all `n` (including `n = 12..15`, `n = 20..23` as used by `ShaderPbrIBL`,
+/// and arbitrary tails), preserving elements at indices `>= n`.
+pub fn interpolate_barycentric_opt(
+    out: &mut [f32],
+    in0: &[f32],
+    in1: &[f32],
+    in2: &[f32],
+    n: usize,
+    bc0: f32,
+    bc1: f32,
+    bc2: f32,
+)
+    requires len_out { n ≤ length out.old }
+    requires len_in0 { n ≤ length in0.now }
+    requires len_in1 { n ≤ length in1.now }
+    requires len_in2 { n ≤ length in2.now }
+    ensures len { length out.new ≡ length out.old }
+    ensures interp {
+        (j : ℕ) → j < n →
+            specs.clane_f32 out.new j
+            ≡ specs.dot3_fma32
+                (specs.lane_f32 in0.now j)
+                (specs.lane_f32 in1.now j)
+                (specs.lane_f32 in2.now j)
+                bc0 bc1 bc2
+    }
+    ensures tail {
+        (j : ℕ) → n ≤ j → j < length out.old →
+            specs.lane_f32 out.new j ≡ specs.lane_f32 out.old j
+    }
+{
+    let mut idx = 0usize;
+
+    let end8 = n - (n % 8);
+    if end8 > 0 {
+        let bc0_8 = f32x8::splat(bc0);
+        let bc1_8 = f32x8::splat(bc1);
+        let bc2_8 = f32x8::splat(bc2);
+        'vec8: while idx < end8 {
+            let v0 = load_f32x8(in0, idx);
+            let v1 = load_f32x8(in1, idx);
+            let v2 = load_f32x8(in2, idx);
+            let sum = dot3_fma_f32x8(v0, v1, v2, bc0_8, bc1_8, bc2_8);
+            store_f32x8(out, idx, sum);
+            idx += 8;
+        }
+    }
+
+    let end4 = fixed_sse_tail_end(n, idx);
+    if end4 > idx {
+        let bc0_4 = f32x4::splat(bc0);
+        let bc1_4 = f32x4::splat(bc1);
+        let bc2_4 = f32x4::splat(bc2);
+        'vec4: while idx < end4 {
+            let v0 = load_f32x4(in0, idx);
+            let v1 = load_f32x4(in1, idx);
+            let v2 = load_f32x4(in2, idx);
+            let sum = dot3_fma_f32x4(v0, v1, v2, bc0_4, bc1_4, bc2_4);
+            store_f32x4(out, idx, sum);
+            idx += 4;
+        }
+    }
+
+    'scalar: while idx < n {
+        out[idx] = dot3_fma32(in0[idx], in1[idx], in2[idx], bc0, bc1, bc2);
+        idx += 1;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn test_interpolate_barycentric_opt()
+    panics_only_if { ⊤ }
+{
+    let in0: [f32; 28] = [
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,
+        9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0,
+        17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0,
+        25.0, 26.0, 27.0, 28.0,
+    ];
+    let in1: [f32; 28] = [
+        28.0, 27.0, 26.0, 25.0, 24.0, 23.0, 22.0, 21.0,
+        20.0, 19.0, 18.0, 17.0, 16.0, 15.0, 14.0, 13.0,
+        12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0,
+        4.0, 3.0, 2.0, 1.0,
+    ];
+    let in2: [f32; 28] = [
+        0.5, -0.5, 1.5, -1.5, 2.5, -2.5, 3.5, -3.5,
+        4.5, -4.5, 5.5, -5.5, 6.5, -6.5, 7.5, -7.5,
+        8.5, -8.5, 9.5, -9.5, 10.5, -10.5, 11.5, -11.5,
+        12.5, -12.5, 13.5, -13.5,
+    ];
+    // Test lengths covering AVX2, fixed SSE tail (12..15, 20..23 incl. ShaderPbrIBL=20), and scalar.
+    let lens: [usize; 11] = [0, 1, 4, 7, 8, 11, 12, 15, 20, 23, 28];
+    for &n in &lens {
+        if n <= 28 {
+            let mut out_opt: [f32; 28] = [77.0; 28];
+            let mut out_base: [f32; 28] = [77.0; 28];
+            interpolate_barycentric_opt(&mut out_opt, &in0, &in1, &in2, n, 0.25, 0.5, 0.25);
+            softglrender_base::interpolate_barycentric_base(&mut out_base, &in0, &in1, &in2, n, 0.25, 0.5, 0.25);
+            for (&a, &b) in out_opt.iter().zip(out_base.iter()) {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
+        }
+    }
+
+    assert_eq!(fixed_sse_tail_end(12, 8), 12);
+    assert_eq!(fixed_sse_tail_end(15, 8), 12);
+    assert_eq!(fixed_sse_tail_end(20, 16), 20);
+    assert_eq!(fixed_sse_tail_end(23, 16), 20);
+    assert_eq!(fixed_sse_tail_end(11, 8), 8);
+    assert_eq!(fixed_sse_tail_end(19, 16), 16);
+}

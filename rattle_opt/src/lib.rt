@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge for proved `softglrender` baseline (`softglrender_base`) and
+//! AVX2+SSE+FMA optimized (`softglrender_opt`) barycentric varying interpolation kernels.
+
+#[unsafe(no_mangle)]
+pub extern "C" fn softglrender_rattle_interpolate_base(
+    out: &mut [f32],
+    in0: &[f32],
+    in1: &[f32],
+    in2: &[f32],
+    n: usize,
+    bc0: f32,
+    bc1: f32,
+    bc2: f32,
+)
+    requires len_out { n ≤ length out.old }
+    requires len_in0 { n ≤ length in0.now }
+    requires len_in1 { n ≤ length in1.now }
+    requires len_in2 { n ≤ length in2.now }
+    ensures len { length out.new ≡ length out.old }
+    ensures interp {
+        (j : ℕ) → j < n →
+            specs.clane_f32 out.new j
+            ≡ specs.dot3_fma32
+                (specs.lane_f32 in0.now j)
+                (specs.lane_f32 in1.now j)
+                (specs.lane_f32 in2.now j)
+                bc0 bc1 bc2
+    }
+    ensures tail {
+        (j : ℕ) → n ≤ j → j < length out.old →
+            specs.lane_f32 out.new j ≡ specs.lane_f32 out.old j
+    }
+{
+    softglrender_base::interpolate_barycentric_base(out, in0, in1, in2, n, bc0, bc1, bc2);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn softglrender_rattle_interpolate_opt(
+    out: &mut [f32],
+    in0: &[f32],
+    in1: &[f32],
+    in2: &[f32],
+    n: usize,
+    bc0: f32,
+    bc1: f32,
+    bc2: f32,
+)
+    requires len_out { n ≤ length out.old }
+    requires len_in0 { n ≤ length in0.now }
+    requires len_in1 { n ≤ length in1.now }
+    requires len_in2 { n ≤ length in2.now }
+    ensures len { length out.new ≡ length out.old }
+    ensures interp {
+        (j : ℕ) → j < n →
+            specs.clane_f32 out.new j
+            ≡ specs.dot3_fma32
+                (specs.lane_f32 in0.now j)
+                (specs.lane_f32 in1.now j)
+                (specs.lane_f32 in2.now j)
+                bc0 bc1 bc2
+    }
+    ensures tail {
+        (j : ℕ) → n ≤ j → j < length out.old →
+            specs.lane_f32 out.new j ≡ specs.lane_f32 out.old j
+    }
+{
+    softglrender_opt::interpolate_barycentric_opt(out, in0, in1, in2, n, bc0, bc1, bc2);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn softglrender_rattle_fixed_sse_tail_end(n: usize, idx: usize) -> usize
+    requires ord { idx ≤ n }
+    ensures lo { idx ≤ result }
+    ensures hi { result ≤ n }
+    ensures runs { idx + 4 ≤ n → idx + 4 ≤ result }
+    ensures mult4 { (result - idx) % 4 ≡ 0 }
+{
+    softglrender_opt::fixed_sse_tail_end(n, idx)
+}

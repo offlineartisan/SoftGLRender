@@ -1,0 +1,154 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+from Rattle.dsp_core.specs use clane_f32, dot3_fma32, lane_f32
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.DotLanes use dot3_fma_f32_lane, dot3_fma_f32x8_lane
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use splat_lane_eq
+from Rattle.softglrender_opt.crate.needs use
+    dot3_fma_f32x4-returns-goal,
+    interpolate_barycentric_opt-vec4-preserved-goal,
+    interpolate_barycentric_opt-vec8-preserved-goal
+from RattleGenerated.Prelude use ◌%◌, ◌≡◌
+from RattleIeee.Float use Float, canonicalize
+from native.List use elements, get_elem?, get_elem?-eq-get_or, get_or, length, lengths, set
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (
+    auto,
+    canon,
+    lanes,
+    with_elements,
+    at_set_same,
+    at_set_other,
+    get_elem?-eq-get_or,
+    elements,
+    lengths,
+    splat_lane_eq,
+    dot3_fma_f32x8_lane,
+    dot3_fma_f32_lane
+)
+
+pub dot3_fma_f32x4-returns {𝓁} : dot3_fma_f32x4-returns-goal {𝓁}
+dot3_fma_f32x4-returns known l lt =
+    dot3_fma_f32_lane 4
+        known.args.ax known.args.ay known.args.az
+        known.args.bx known.args.by known.args.bz
+        known.mul-p0.result known.mul_add-s1.result known.mul_add.result
+        l lt
+        known.ranges.ax-length known.ranges.ay-length known.ranges.az-length
+        known.ranges.bx-length known.ranges.by-length known.ranges.bz-length
+        known.mul-p0.range-length known.mul_add-s1.range-length
+        known.mul-p0.ensures.value
+        known.mul_add-s1.ensures.value
+        known.mul_add.ensures.value
+
+pub interpolate_barycentric_opt-vec8-preserved {𝓁} : interpolate_barycentric_opt-vec8-preserved-goal {𝓁}
+interpolate_barycentric_opt-vec8-preserved known =
+    let inv = known.vec8.invariant in
+    let idx = known.vec8.idx in
+    let len_eq : _ = known.store_f32x8.ensures.len ∙ inv.3 in
+    let fill : (j : ℕ) → j < known.idx.result →
+            clane_f32 known.borrow-store_f32x8.new j
+            ≡ dot3_fma32
+                (lane_f32 known.args.in0.now j)
+                (lane_f32 known.args.in1.now j)
+                (lane_f32 known.args.in2.now j)
+                known.args.bc0 known.args.bc1 known.args.bc2 =
+        λ j hj.
+            let cases : (j < idx) ⊎ (idx ≤ j) = omega (known.idx.is) in
+            elim cases [
+                inl j_lt ↦
+                    let prev = known.store_f32x8.ensures.before j j_lt in
+                    ap canonicalize prev ∙ inv.4 j j_lt
+                | inr j_ge ↦
+                    let l = j - idx in
+                    let l_lt : l < 8 = omega (known.idx.is, hj, j_ge) in
+                    let off_eq : idx + l ≡ j = omega (j_ge) in
+                    let st = known.store_f32x8.ensures.inside l l_lt in
+                    let st_j : lane_f32 known.borrow-store_f32x8.new j ≡ lane_f32 known.dot3_fma_f32x8-sum.result l =
+                        sym (ap (lane_f32 known.borrow-store_f32x8.new) off_eq) ∙ st in
+                    let d = known.dot3_fma_f32x8-sum.ensures.value l l_lt in
+                    let l0 = known.load_f32x8-v0.ensures.value l l_lt in
+                    let l1 = known.load_f32x8-v1.ensures.value l l_lt in
+                    let l2 = known.load_f32x8-v2.ensures.value l l_lt in
+                    let b0 = splat_lane_eq 8 known.args.bc0 known.splat-bc0_8.result l known.splat-bc0_8.ensures.value l_lt in
+                    let b1 = splat_lane_eq 8 known.args.bc1 known.splat-bc1_8.result l known.splat-bc1_8.ensures.value l_lt in
+                    let b2 = splat_lane_eq 8 known.args.bc2 known.splat-bc2_8.result l known.splat-bc2_8.ensures.value l_lt in
+                    let v0_j : lane_f32 known.load_f32x8-v0.result l ≡ lane_f32 known.args.in0.now j =
+                        l0 ∙ ap (lane_f32 known.args.in0.now) off_eq in
+                    let v1_j : lane_f32 known.load_f32x8-v1.result l ≡ lane_f32 known.args.in1.now j =
+                        l1 ∙ ap (lane_f32 known.args.in1.now) off_eq in
+                    let v2_j : lane_f32 known.load_f32x8-v2.result l ≡ lane_f32 known.args.in2.now j =
+                        l2 ∙ ap (lane_f32 known.args.in2.now) off_eq in
+                    grind_qf only (st_j, d, v0_j, v1_j, v2_j, b0, b1, b2)
+            ] in
+    let keep : (j : ℕ) → known.idx.result ≤ j → j < length known.args.out.old →
+            lane_f32 known.borrow-store_f32x8.new j ≡ lane_f32 known.args.out.old j =
+        λ j hj hlen.
+            let aft = known.store_f32x8.ensures.after j (omega (known.idx.is, hj)) in
+            aft ∙ inv.5 j (omega (known.idx.is, hj)) hlen in
+    (omega (inv.0, known.vec8-test.is, known.idx.is, inv.2),
+     inv.1,
+     omega (inv.2, known.idx.is, known.vec8-test.is),
+     len_eq,
+     fill,
+     keep)
+
+pub interpolate_barycentric_opt-vec4-preserved {𝓁} : interpolate_barycentric_opt-vec4-preserved-goal {𝓁}
+interpolate_barycentric_opt-vec4-preserved known =
+    let inv = known.vec4.invariant in
+    let idx = known.vec4.idx in
+    let len_eq : _ = known.store_f32x4.ensures.len ∙ inv.3 in
+    let fill : (j : ℕ) → j < known.idx.result →
+            clane_f32 known.borrow-store_f32x4.new j
+            ≡ dot3_fma32
+                (lane_f32 known.args.in0.now j)
+                (lane_f32 known.args.in1.now j)
+                (lane_f32 known.args.in2.now j)
+                known.args.bc0 known.args.bc1 known.args.bc2 =
+        λ j hj.
+            let cases : (j < idx) ⊎ (idx ≤ j) = omega (known.idx.is) in
+            elim cases [
+                inl j_lt ↦
+                    let prev = known.store_f32x4.ensures.before j j_lt in
+                    ap canonicalize prev ∙ inv.4 j j_lt
+                | inr j_ge ↦
+                    let l = j - idx in
+                    let l_lt : l < 4 = omega (known.idx.is, hj, j_ge) in
+                    let off_eq : idx + l ≡ j = omega (j_ge) in
+                    let st = known.store_f32x4.ensures.inside l l_lt in
+                    let st_j : lane_f32 known.borrow-store_f32x4.new j ≡ lane_f32 known.dot3_fma_f32x4-sum.result l =
+                        sym (ap (lane_f32 known.borrow-store_f32x4.new) off_eq) ∙ st in
+                    let d = known.dot3_fma_f32x4-sum.ensures.value l l_lt in
+                    let l0 = known.load_f32x4-v0.ensures.value l l_lt in
+                    let l1 = known.load_f32x4-v1.ensures.value l l_lt in
+                    let l2 = known.load_f32x4-v2.ensures.value l l_lt in
+                    let b0 = splat_lane_eq 4 known.args.bc0 known.splat-bc0_4.result l known.splat-bc0_4.ensures.value l_lt in
+                    let b1 = splat_lane_eq 4 known.args.bc1 known.splat-bc1_4.result l known.splat-bc1_4.ensures.value l_lt in
+                    let b2 = splat_lane_eq 4 known.args.bc2 known.splat-bc2_4.result l known.splat-bc2_4.ensures.value l_lt in
+                    let v0_j : lane_f32 known.load_f32x4-v0.result l ≡ lane_f32 known.args.in0.now j =
+                        l0 ∙ ap (lane_f32 known.args.in0.now) off_eq in
+                    let v1_j : lane_f32 known.load_f32x4-v1.result l ≡ lane_f32 known.args.in1.now j =
+                        l1 ∙ ap (lane_f32 known.args.in1.now) off_eq in
+                    let v2_j : lane_f32 known.load_f32x4-v2.result l ≡ lane_f32 known.args.in2.now j =
+                        l2 ∙ ap (lane_f32 known.args.in2.now) off_eq in
+                    grind_qf only (st_j, d, v0_j, v1_j, v2_j, b0, b1, b2)
+            ] in
+    let keep : (j : ℕ) → known.idx.result ≤ j → j < length known.args.out.old →
+            lane_f32 known.borrow-store_f32x4.new j ≡ lane_f32 known.args.out.old j =
+        λ j hj hlen.
+            let aft = known.store_f32x4.ensures.after j (omega (known.idx.is, hj)) in
+            aft ∙ inv.5 j (omega (known.idx.is, hj)) hlen in
+    (omega (inv.0, known.vec4-test.is, known.idx.is, inv.2),
+     inv.1,
+     omega (inv.2, known.idx.is, known.vec4-test.is),
+     len_eq,
+     fill,
+     keep)

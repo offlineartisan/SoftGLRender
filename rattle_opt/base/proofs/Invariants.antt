@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs use clane_f32, dot3_fma32, lane_f32
+from Rattle.softglrender_base.crate.given use interpolate_barycentric_base-given
+from RattleGenerated.Prelude use ◌-◌, ◌≡◌
+from native.List use length
+
+abbrev pub interpolate_barycentric_base {𝓁} : interpolate_barycentric_base-given {𝓁, _}
+interpolate_barycentric_base = record {
+  loop-idx = λ now.
+    (now.idx ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((j : ℕ) → j < now.idx →
+        clane_f32 now.out.old j
+        ≡ dot3_fma32
+            (lane_f32 now.in0.now j)
+            (lane_f32 now.in1.now j)
+            (lane_f32 now.in2.now j)
+            now.bc0 now.bc1 now.bc2)
+    × ((j : ℕ) → now.idx ≤ j → j < length now.args.out.old →
+        lane_f32 now.out.old j ≡ lane_f32 now.args.out.old j);
+  loop-idx-measure = λ now. now.n - now.idx;
+}

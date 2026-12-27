@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Baseline scalar FMA barycentric varying interpolation matching
+//! `SoftGL::RendererSoft::interpolateBarycentricSIMD`'s exact FMA operation order
+//! (`fma(v2, bc2, fma(v1, bc1, v0 * bc0))`). Reuses `@rattle_dsp_proofs//dsp_core`.
+
+use dsp_core::dot3_fma32;
+
+/// Scalar FMA barycentric interpolation over `n` varying float elements.
+/// Matches `v0[idx]*bc0 + v1[idx]*bc1 + v2[idx]*bc2` with two fused multiply-adds
+/// (`dot3_fma32`), preserving elements at indices `>= n`.
+pub fn interpolate_barycentric_base(
+    out: &mut [f32],
+    in0: &[f32],
+    in1: &[f32],
+    in2: &[f32],
+    n: usize,
+    bc0: f32,
+    bc1: f32,
+    bc2: f32,
+)
+    requires len_out { n ≤ length out.old }
+    requires len_in0 { n ≤ length in0.now }
+    requires len_in1 { n ≤ length in1.now }
+    requires len_in2 { n ≤ length in2.now }
+    ensures len { length out.new ≡ length out.old }
+    ensures interp {
+        (j : ℕ) → j < n →
+            specs.clane_f32 out.new j
+            ≡ specs.dot3_fma32
+                (specs.lane_f32 in0.now j)
+                (specs.lane_f32 in1.now j)
+                (specs.lane_f32 in2.now j)
+                bc0 bc1 bc2
+    }
+    ensures tail {
+        (j : ℕ) → n ≤ j → j < length out.old →
+            specs.lane_f32 out.new j ≡ specs.lane_f32 out.old j
+    }
+{
+    let mut idx = 0usize;
+    while idx < n {
+        out[idx] = dot3_fma32(in0[idx], in1[idx], in2[idx], bc0, bc1, bc2);
+        idx += 1;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn test_interpolate_barycentric_base()
+    panics_only_if { ⊤ }
+{
+    let in0: [f32; 20] = [
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,
+        9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0,
+        17.0, 18.0, 19.0, 20.0,
+    ];
+    let in1: [f32; 20] = [
+        20.0, 19.0, 18.0, 17.0, 16.0, 15.0, 14.0, 13.0,
+        12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0,
+        4.0, 3.0, 2.0, 1.0,
+    ];
+    let in2: [f32; 20] = [
+        0.5, -0.5, 1.5, -1.5, 2.5, -2.5, 3.5, -3.5,
+        4.5, -4.5, 5.5, -5.5, 6.5, -6.5, 7.5, -7.5,
+        8.5, -8.5, 9.5, -9.5,
+    ];
+    let mut out: [f32; 24] = [99.0; 24];
+    interpolate_barycentric_base(&mut out, &in0, &in1, &in2, 20, 0.25, 0.5, 0.25);
+    assert_eq!(out[0], 10.375);
+    assert_eq!(out[16], 8.375);
+    assert_eq!(out[19], 3.125);
+    assert_eq!(out[20], 99.0);
+    assert_eq!(out[23], 99.0);
+
+    // Zero length leaves output untouched.
+    interpolate_barycentric_base(&mut out, &in0, &in1, &in2, 0, 0.25, 0.5, 0.25);
+    assert_eq!(out[0], 10.375);
+    assert_eq!(out[20], 99.0);
+
+    // Exact cancellation case: (1 + 2^-23)*1 + (-1)*1 + (-2^-23)*1 == 0.0.
+    let c0: [f32; 1] = [1.0];
+    let c1: [f32; 1] = [1.0];
+    let c2: [f32; 1] = [1.0];
+    let mut cout: [f32; 1] = [0.0];
+    let bc0: f32 = 1.0 + 1.1920928955078125e-7; // 1 + 2^-23
+    let bc1: f32 = -1.0;
+    let bc2: f32 = -1.1920928955078125e-7; // -2^-23
+    interpolate_barycentric_base(&mut cout, &c0, &c1, &c2, 1, bc0, bc1, bc2);
+    assert_eq!(cout[0], 0.0);
+}
